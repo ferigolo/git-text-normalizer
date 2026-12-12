@@ -4,9 +4,41 @@ Translate and format comments and eligible string literals in staged Git changes
 The tool uses Tree-sitter to locate the text and Argos Translate to translate it
 locally. The default translates comments to English and leaves strings alone.
 
-Install the package in the consuming project's Python 3.14 environment.
-Run `translate-comments-setup --install`, then call `translate-comments` from
-the project's pre-commit hook.
+## Install in a project
+
+On a POSIX system with Git and uv 0.13.13 or later, run this from the consuming repository. Replace
+the source path with the location of your `comment-translator` checkout.
+
+```sh
+uvx --from ../comment-translator translate-comments-init --source ../comment-translator
+```
+
+For a published Git tag, use the Git repository as the package source:
+
+```sh
+uvx --from 'git+https://example.org/team/comment-translator.git@v0.1.0' \
+  translate-comments-init --git-url https://example.org/team/comment-translator.git --tag v0.1.0
+```
+
+The installer declares the development dependency in
+`.comment-translator/pyproject.toml` and prepares an isolated Python 3.14
+environment. It creates the lockfile, launcher, and default configuration
+when absent. If an existing `.githooks/pyproject.toml` already declares the
+package, the installer reuses that environment. It installs the
+required parsers and translation models. It preserves existing configuration
+and hooks. On Git 2.54 and later it can register its own named pre-commit hook.
+With older Git or a project-managed hook pipeline, use `--no-register` and run
+`./.comment-translator/comment-translator` from the existing hook.
+
+To add the package to a project that already manages its own environment, declare
+it as a dependency there and run `translate-comments-setup --install` from the
+repository root. Its pre-commit hook can then call `translate-comments` directly.
+In `remote-desktop-app`, `make setup` already performs this setup. Run the setup
+again when adding a parser or changing translation language pairs.
+
+Models and parsers default to `argos-packages/` and `parsers/` inside the tool's
+environment. Set `ARGOS_PACKAGES_DIR` or `COMMENT_TRANSLATOR_PARSER_CACHE` during
+both setup and hook execution to use different directories.
 
 ## Configure a project
 

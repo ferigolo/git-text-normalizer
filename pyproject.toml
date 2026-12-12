@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 translate-comments = "comment_translator.translate_comments:cli"
+translate-comments-init = "comment_translator.install_hook:cli"
 translate-comments-setup = "comment_translator.model:cli"
 
 [build-system]
