@@ -3,12 +3,12 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from difflib import diff_bytes, unified_diff
 
 from tree_sitter import Parser
 from tree_sitter_language_pack import Error as ParserError
 
+from .config import read_config
 from .model import configure_model_dir, repository_root
 from .parsers import language_for, language_from_shebang, parse_make_recipe, parser_for
 from .string_literals import is_string_literal, translate_string
@@ -158,7 +158,10 @@ def translate_batch(requests):
     try:
         result = subprocess.run(
             [sys.executable, "-m", "comment_translator.translate_locally"],
-            input=json.dumps(list(requests)),
+            input=json.dumps([
+                (text, languages.source, languages.target, languages.auto_sources)
+                for languages, text in requests
+            ]),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -177,7 +180,7 @@ def translate_batch(requests):
 
     translations = {}
     for request, value in zip(requests, translated):
-        original = request
+        _, original = request
         if (
             not isinstance(value, str)
             or not value.strip()
@@ -345,27 +348,37 @@ def make_patch(path, before, after):
     )
 
 
+def transform_for(policy, translate, *, formatting):
+    if not policy.active:
+        return None
+
+    translate_enabled = policy.translate and bool(policy.languages.model_pairs())
+
+    def transform(text):
+        if translate_enabled:
+            text = translate(policy.languages, text)
+        return policy.format(text) if formatting else text
+
+    return transform
+
+
 def main():
     root = repository_root(None)
     os.chdir(root)
-    try:
-        with (root / ".comment-translator.toml").open("rb") as file:
-            config = tomllib.load(file)
-    except FileNotFoundError:
-        config = {}
-    except ValueError as error:
-        raise RuntimeError(f".comment-translator.toml: {error}") from error
-    strings = config.get("strings", {}).get("mode") == "automatic"
+    policies = read_config(root)
+    if not any(policy.active for policy in policies):
+        return
     requests = {}
     files = []
 
-    def collect(text):
-        requests.setdefault(text, None)
+    def collect(languages, text):
+        requests.setdefault((languages, text), None)
         return text
 
+    collect_transforms = [transform_for(policy, collect, formatting=False) for policy in policies]
     for path, language, staged, rows in staged_files():
         try:
-            rewrite(language, staged, rows, collect, collect if strings else None)
+            rewrite(language, staged, rows, *collect_transforms)
         except SourceSyntaxError as error:
             if language in {"cpp", "cmake"}:
                 raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
@@ -377,14 +390,22 @@ def main():
         files.append((path, language, staged, rows))
 
     translations = translate_batch(requests)
-    if all(original == value for original, value in translations.items()):
+    if (
+        all(language_text[1] == result for language_text, result in translations.items())
+        and all(policy.initial_case == policy.punctuation == "preserve" for policy in policies)
+    ):
         return
+
+    transforms = [
+        transform_for(policy, lambda languages, text: translations[languages, text], formatting=True)
+        for policy in policies
+    ]
 
     patches = []
     paths = []
     for path, language, staged, rows in files:
         try:
-            updated = rewrite(language, staged, rows, translations.__getitem__, translations.__getitem__ if strings else None)
+            updated = rewrite(language, staged, rows, *transforms)
         except (OSError, ValueError) as error:
             raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
 
@@ -406,7 +427,7 @@ def main():
             "Run git diff on the files listed above."
         ) from error
 
-    content = "text" if strings else "comments"
+    content = "text" if policies[1].active else "comments"
     for path in paths:
         print(f"pre-commit: translated {content} in {path!r}")
 

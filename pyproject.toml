@@ -1,12 +1,13 @@
 [project]
 name = "comment-translator"
 version = "0.1.0"
-description = "Translates comments and eligible strings in staged Git changes"
+description = "Translates and formats comments and strings in staged Git changes"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "argos-translate-lt==1.12.1",
     "langdetect==1.0.9",
+    "packaging>=24",
     "tree-sitter==0.27.0",
     "tree-sitter-language-pack==2.1.1",
 ]

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from tree_sitter_language_pack import Error as ParserError
 
+from .config import read_config
 from .parsers import language_for, language_from_shebang, parser_for, parser_pack
 
 MODEL_VERSION = "1.9"
@@ -25,27 +26,73 @@ def repository_root(repo):
     return Path(os.fsdecode(root))
 
 
-def prepare_model(install):
+def prepare_models(policies, install):
     from argostranslate import package
+    from packaging.version import Version
 
-    from .translate_locally_support import translation_model
+    from .translate_locally import detector_factory, translation_model
 
-    installed = any(
-        model.type == "translate" and (model.from_code, model.to_code) == ("pt", "en")
+    profiles = {
+        tuple(sorted({*policy.languages.auto_sources, policy.languages.target}))
+        for policy in policies
+        if policy.translate and policy.languages.source == "auto"
+    }
+    for candidates in sorted(profiles):
+        if len(candidates) > 1:
+            try:
+                detector_factory(candidates)
+            except FileNotFoundError as error:
+                raise RuntimeError(
+                    f"Automatic detection has no profile for {Path(error.filename).name!r}. "
+                    "Set source_language explicitly or choose other auto_sources."
+                ) from error
+
+    required = set().union(*(policy.languages.model_pairs() for policy in policies if policy.translate))
+    if not required:
+        return
+    installed = {
+        (model.from_code, model.to_code)
         for model in package.get_installed_packages()
+        if model.type == "translate"
+    }
+    missing = sorted(
+        (source, target) for source, target in required
+        if (source, target) not in installed
+        and not {(source, "en"), ("en", target)} <= installed
     )
-    if install and not installed:
+
+    if missing and install:
         package.update_package_index()
-        model = next((
-            model for model in package.get_available_packages()
-            if model.type == "translate" and (model.from_code, model.to_code) == ("pt", "en")
-            and model.package_version == MODEL_VERSION
-        ), None)
-        if model is None:
-            raise RuntimeError("The Portuguese-to-English model is unavailable.")
-        package.install_from_path(model.download())
-    translation_model("pt", "en")
-    print("Verified translation model: pt -> en")
+        available = {}
+        for model in package.get_available_packages():
+            if model.type == "translate":
+                pair = (model.from_code, model.to_code)
+                available.setdefault(pair, []).append(model)
+
+        downloads = set()
+        for source, target in missing:
+            pair = (source, target)
+            pivot = {(source, "en"), ("en", target)}
+            if pair in available:
+                downloads.add(pair)
+            elif pivot <= installed | available.keys():
+                downloads.update(pivot - installed)
+            else:
+                raise RuntimeError(f"The Argos catalog has no {source} to {target} route.")
+
+        for source, target in sorted(downloads):
+            models = available[source, target]
+            preferred = next((
+                model for model in models
+                if (source, target) == ("pt", "en") and model.package_version == MODEL_VERSION
+            ), None)
+            model = preferred or max(models, key=lambda item: Version(item.package_version))
+            print(f"Downloading translation model: {source} -> {target} ({model.package_version})", flush=True)
+            package.install_from_path(model.download())
+
+    for source, target in sorted(required):
+        translation_model(source, target)
+    print("Verified translation models: " + ", ".join(f"{source} -> {target}" for source, target in sorted(required)))
 
 
 def project_languages(repo):
@@ -96,7 +143,7 @@ def prepare_parsers(repo, install):
 def cli():
     parser = argparse.ArgumentParser(description="Set up or verify the local translator.")
     parser.add_argument(
-        "--install", action="store_true", help="Install missing parsers and the Portuguese-to-English model"
+        "--install", action="store_true", help="Install missing parsers and the translation model"
     )
     parser.add_argument(
         "--repo", type=Path, default=Path.cwd(), help="Git repository to set up"
@@ -105,8 +152,10 @@ def cli():
     configure_model_dir()
     try:
         repo = repository_root(args.repo)
-        prepare_parsers(repo, args.install)
-        prepare_model(args.install)
+        policies = read_config(repo)
+        if any(policy.active for policy in policies):
+            prepare_parsers(repo, args.install)
+        prepare_models(policies, args.install)
     except (
         OSError, ParserError, RuntimeError, ValueError, subprocess.SubprocessError
     ) as error:
