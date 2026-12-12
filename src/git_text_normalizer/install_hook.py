@@ -28,6 +28,8 @@ target_language = "en"
 auto_sources = ["pt"]
 initial_case = "preserve"
 punctuation = "preserve"
+wrap_column = 100
+multiline_style = "preserve"
 
 [strings]
 translate = false
@@ -36,6 +38,8 @@ target_language = "en"
 auto_sources = ["pt"]
 initial_case = "preserve"
 punctuation = "preserve"
+# wrap_column = 100
+# String wrapping defaults to 100 when translate is true and is off otherwise.
 """
 PROJECT = """[project]
 name = "git-text-normalizer-hook"

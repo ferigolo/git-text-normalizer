@@ -87,6 +87,8 @@ target_language = "en"
 auto_sources = ["pt"]
 initial_case = "preserve"
 punctuation = "preserve"
+wrap_column = 100
+multiline_style = "preserve"
 
 [strings]
 translate = false
@@ -95,6 +97,7 @@ target_language = "en"
 auto_sources = ["pt"]
 initial_case = "preserve"
 punctuation = "preserve"
+# wrap_column = 100
 ```
 
 - Choose a source language code or use `auto` to detect among `auto_sources`
@@ -104,13 +107,14 @@ punctuation = "preserve"
   direct model from the Argos catalog and can route through English when both
   legs are available.
 - Set `initial_case` to `upper`, `lower`, or `preserve`. This affects the first
-  cased letter of an eligible line or literal. Set `punctuation` to `required`
-  to add a terminal period when missing, `none` to remove terminal sentence
-  punctuation, or `preserve` to keep the translation's punctuation. Formatting
-  also works with `translate = false`.
+  cased letter of the logical comment or string. Set `punctuation` to `required`
+  to add terminal punctuation when missing, `none` to remove it, or `preserve`
+  to keep the translation's punctuation. Case and punctuation are applied
+  before wrapping, without adding punctuation to continuation lines.
+  Formatting also works with `translate = false`.
 - Set `strings.translate = true` to translate strings automatically. The
   previous `strings.mode = "automatic"` setting is still accepted. Strings are
-  limited to simple, single-line prose literals. The hook skips format
+  limited to plain prose literals and supported adjacent literals. The hook skips format
   specifiers, interpolations, obvious technical identifiers, and recognized
   imports and keys. Add `git-text-normalizer: ignore` in a source comment to
   preserve all strings on that line.
@@ -119,6 +123,31 @@ punctuation = "preserve"
 printf("Não foi possível conectar.\n");
 printf("Mensagem exigida pelo teste.\n"); // git-text-normalizer: ignore
 ```
+
+## Multiline formatting
+
+Set `wrap_column` in either section to control the target line length,
+including indentation and comment or quote markers. The default is `100`
+for comments and for strings when `strings.translate = true`. String
+wrapping starts disabled otherwise. Use `0` to turn wrapping off or an
+integer of at least `20` to set it explicitly. Long words stay intact.
+
+Comments default to `multiline_style = "preserve"`. Use `"block"` to combine
+adjacent, standalone `//` prose comments as `/* … */` in languages that
+support that block syntax. Ordinary existing block comments can also
+reflow, keeping paragraph breaks. Directives, marked code and documentation
+comment delimiters are preserved.
+
+C, C++, and Python can wrap plain strings as adjacent literals. Python
+uses parentheses where needed. This layout preserves the literal's value,
+including spaces and existing edge escapes. Interpolated strings, format
+specifiers, and strings in other grammars retain their existing layout.
+
+Reflow requires all original lines of the unit to be staged. For a partially
+staged comment, text changes only on staged lines. Initial case applies on
+the first prose line and punctuation on the last, only when those lines
+are staged. Partially staged multiline literals keep their existing layout
+and content.
 
 ## Staged changes
 

@@ -4,15 +4,17 @@ import re
 import subprocess
 import sys
 from difflib import diff_bytes, unified_diff
+from textwrap import wrap
 
 from tree_sitter import Parser
 from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
 from .hook_lifecycle import hook_enabled
+from .layout import columns, line_ending, line_prefix
 from .model import configure_model_dir, repository_root
 from .parsers import language_for, language_from_shebang, parse_make_recipe, parser_for
-from .string_literals import is_string_literal, translate_string
+from .string_literals import literal_parts, translate_string
 
 BLOCK_DELIMITERS = {
     b"/*": b"*/",
@@ -59,6 +61,12 @@ CGO_IMPORT = re.compile(rb'[ \t\r\n]*import[ \t]+"C"')
 HTML_COMMENT = re.compile(rb"<!--(?:(?!-->).)*-->[ \t\r\n]*", re.DOTALL)
 IGNORE_STRINGS = re.compile(rb"\b(?:git-text-normalizer|comment-translator):[ \t]*ignore\b")
 SPLICE = re.compile(rb"\\[ \t]*(?:\r?\n|$)")
+SLASH_BLOCK_LANGUAGES = {
+    "c", "cpp", "csharp", "dart", "go", "java", "javascript", "kotlin", "php",
+    "rust", "swift", "tsx", "typescript",
+}
+PLAIN_LINE_COMMENT = re.compile(rb"(//|#|--|[!;%]) ([^\r\n]+)\r?\n?")
+STRUCTURED_COMMENT_LINE = re.compile(rb"^(?:[-+*>|][ \t]|\d+[.)][ \t]|(?:TODO|FIXME|NOTE|XXX):)")
 
 
 def git(*args, patch=None, cwd=None):
@@ -139,7 +147,7 @@ def source_nodes(parser, language, source, strings):
             or (kind == "html_block" and HTML_COMMENT.fullmatch(node.text))
         ):
             comments.append(node)
-        elif strings and is_string_literal(node):
+        elif strings and literal_parts(node, language) is not None:
             literals.append(node)
         elif strings and language == "make" and kind == "recipe_line":
             if recipe_parser is None:
@@ -216,59 +224,208 @@ def comment_body_bounds(comment):
     return opening.end(), end
 
 
-def translate_comment(comment, translate, first_row, rows):
-    # Preserve compiler instructions and explicitly marked code samples.
-    if (
+def protected_comment(comment):
+    return (
         COMMENT_DIRECTIVE.match(comment)
         or IGNORE_STRINGS.search(comment)
         or b"```" in comment
         or re.search(rb"[@\\](?:code|verbatim)\b", comment)
-    ):
-        return comment
-    if comment.startswith(b"/") and SPLICE.search(comment):
-        return comment
+        or (comment.startswith(b"/") and SPLICE.search(comment))
+    )
 
+
+def prose(line):
+    body = line.strip(b" \t\r")
+    return (
+        body
+        and body == line.rstrip(b" \t\r")
+        and b"`" not in body
+        and not DIRECTIVE.search(body)
+        and not STRUCTURED_COMMENT_LINE.match(body)
+        and any(char.isalpha() for char in body.decode("utf-8"))
+    )
+
+
+def row_range(node):
+    end = node.end_point.row + (node.end_point.column != 0)
+    return range(node.start_point.row, end)
+
+
+def translate_comment(comment, translate, first_row, rows, *, initial, terminal):
+    if protected_comment(comment):
+        return comment
     bounds = comment_body_bounds(comment)
     if bounds is None:
         return comment
     start, end = bounds
 
-    result = []
-    for row, line in enumerate(comment[start:end].split(b"\n"), start=first_row):
-        if row not in rows:
-            result.append(line)
-            continue
+    raw = comment[start:end].split(b"\n")
+    eligible = []
+    for index, line in enumerate(raw):
         prefix, body, suffix = LINE_PARTS.fullmatch(line).groups()
         text = body.decode("utf-8")
-        if (
-            not any(char.isalpha() for char in text)
-            or "`" in text
-            or DIRECTIVE.search(body)
-        ):
-            result.append(line)
-            continue
+        if any(char.isalpha() for char in text) and "`" not in text and not DIRECTIVE.search(body):
+            eligible.append((index, prefix, body, suffix, text))
 
-        translated = translate(text).encode("utf-8")
+    for position, (index, prefix, body, suffix, text) in enumerate(eligible):
+        if first_row + index not in rows:
+            continue
+        translated = translate(
+            text, initial=initial and position == 0, terminal=terminal and position == len(eligible) - 1
+        ).encode("utf-8")
         if translated != body and (
             translated.endswith(b"\\") or DIRECTIVE.search(translated)
         ):
             raise ValueError("the translation introduced a directive or line continuation")
-        result.append(prefix + translated + suffix)
+        raw[index] = prefix + translated + suffix
 
-    return comment[:start] + b"\n".join(result) + comment[end:]
+    return comment[:start] + b"\n".join(raw) + comment[end:]
 
 
-def source_signature(source, nodes):
-    """Record bytes outside editable nodes and the types of those nodes."""
+def line_comment(node, source):
+    match = PLAIN_LINE_COMMENT.fullmatch(node.text)
+    indent = line_prefix(source, node.start_byte)
+    if (
+        match is not None and not indent.strip(b" \t")
+        and not protected_comment(node.text) and prose(match[2])
+    ):
+        return match[1], indent, match[2].rstrip().decode("utf-8")
+    return None
+
+
+def comment_runs(comments, source):
+    group = []
+    previous = None
+    for node in comments:
+        line = line_comment(node, source)
+        if group and (
+            previous is None or line is None or line[:2] != previous[:2]
+            or node.start_point.row != group[-1][0].start_point.row + 1
+        ):
+            yield group
+            group = []
+        group.append((node, line))
+        previous = line
+    if group:
+        yield group
+
+
+def block_paragraphs(node, source, language):
+    raw = node.text
+    indent = line_prefix(source, node.start_byte)
+    tail = source[node.end_byte :].split(b"\n", 1)[0].strip()
+    if (
+        language not in SLASH_BLOCK_LANGUAGES or indent.strip(b" \t") or tail
+        or not raw.startswith(b"/*") or raw.startswith((b"/**", b"/*!"))
+        or not raw.endswith(b"*/") or protected_comment(raw)
+    ):
+        return None
+
+    paragraphs = []
+    words = []
+    for line in raw[2:-2].splitlines():
+        line = line.lstrip(b" \t")
+        if line.startswith(b"*"):
+            line = line[1:].removeprefix(b" ")
+        if not line.strip():
+            if words:
+                paragraphs.append(" ".join(words))
+                words = []
+            continue
+        if not prose(line):
+            return None
+        words.append(line.rstrip().decode("utf-8"))
+    if words:
+        paragraphs.append(" ".join(words))
+    return (indent, paragraphs) if paragraphs else None
+
+
+def reflow_comment(group, source, language, translate, policy):
+    first, line = group[0]
+    last = group[-1][0]
+    original = source[first.start_byte : last.end_byte]
+    if line is None:
+        layout = block_paragraphs(first, source, language) if policy.wrap_column else None
+        if layout is None:
+            return None
+        indent, paragraphs = layout
+        marker = b""
+        block = True
+    else:
+        marker, indent, _ = line
+        block = (
+            policy.multiline_style == "block"
+            and marker == b"//"
+            and language in SLASH_BLOCK_LANGUAGES
+        )
+        if not policy.wrap_column and (not block or len(group) == 1):
+            return None
+        parts = [item[2] for _, item in group]
+        paragraphs = [" ".join(parts)] if policy.wrap_column else parts
+
+    text_prefix = b" * " if block else marker + b" "
+    width = max(8, policy.wrap_column - columns(indent + text_prefix))
+    rendered = []
+    text_changed = False
+    for index, paragraph in enumerate(paragraphs):
+        text = translate(paragraph, initial=index == 0, terminal=index == len(paragraphs) - 1)
+        encoded = text.encode("utf-8")
+        text_changed |= text != paragraph
+        if (
+            not text.strip() or DIRECTIVE.search(encoded)
+            or encoded.endswith(b"\\") or (block and b"*/" in encoded)
+        ):
+            return original
+        if index and policy.wrap_column:
+            rendered.append("")
+        if policy.wrap_column:
+            rendered.extend(wrap(text, width=width, break_long_words=False, break_on_hyphens=False))
+        else:
+            rendered.extend(text.splitlines())
+
+    converting = block and line is not None and len(group) > 1
+    if (
+        not text_changed and not converting
+        and columns(indent) + max(map(columns, original.splitlines())) <= policy.wrap_column
+    ):
+        return original
+
+    eol = line_ending(source)
+    last_ending = re.search(rb"[\r\n]+$", last.text)
+    ending = last_ending[0] if last_ending else b""
+    if block and (line is None or len(group) > 1 or len(rendered) > 1):
+        if (
+            line is None and b"\n" not in original and len(rendered) == 1
+            and columns(indent) + len(rendered[0]) + 6 <= policy.wrap_column
+        ):
+            return b"/* " + rendered[0].encode("utf-8") + b" */" + ending
+        inner = [b" * " + item.encode("utf-8") if item else b" *" for item in rendered]
+        return (eol + indent).join([b"/*", *inner, b" */"]) + ending
+
+    return (eol + indent).join(marker + b" " + item.encode("utf-8") for item in rendered) + ending
+
+
+def source_signature(source, comments, literals):
+    """Compare code and the boundary of each logical comment or literal."""
+    nodes = sorted(
+        [
+            (node.start_byte, node.start_byte + len(node.text.rstrip(b"\r\n")), "comment")
+            for node in comments
+        ]
+        + [(node.start_byte, node.end_byte, "string") for node in literals]
+    )
     signature = []
     cursor = 0
-    for node in nodes:
-        signature.append((source[cursor : node.start_byte], node.type))
-        cursor = node.end_byte
+    for start, end, kind in nodes:
+        gap = source[cursor:start]
+        if kind != "comment" or not signature or signature[-1][1] != "comment" or gap.strip():
+            signature.append((gap, kind))
+        cursor = end
     return signature, source[cursor:]
 
 
-def rewrite(language, source, rows, comments_transform, strings_transform):
+def rewrite(language, source, rows, policies, comments_transform, strings_transform):
+    comment_policy, string_policy = policies
     parser = parser_for(language, fetch_missing=True)
     strings = strings_transform is not None
     comments, literals = source_nodes(parser, language, source, strings)
@@ -280,33 +437,41 @@ def rewrite(language, source, rows, comments_transform, strings_transform):
             for offset, line in enumerate(node.text.split(b"\n"))
             if IGNORE_STRINGS.search(line)
         }
+
     metadata = (
         tuple(match.span() for match in PYTHON_METADATA.finditer(source))
         if language == "python"
         else ()
     )
     edits = []
-    for node in comments if comments_transform is not None else ():
-        start, end = node.start_byte, node.end_byte
-        first_row = node.start_point.row
-        last_row = node.end_point.row
-        if node.end_point.column == 0:
-            last_row -= 1
+    if comments_transform is not None:
+        for group in comment_runs(comments, source):
+            if any(
+                any(first <= node.start_byte < last for first, last in metadata)
+                or (language == "go" and CGO_IMPORT.match(source, node.end_byte))
+                for node, _ in group
+            ):
+                continue
+            if all(rows.issuperset(row_range(node)) for node, _ in group):
+                replacement = reflow_comment(group, source, language, comments_transform, comment_policy)
+                if replacement is not None:
+                    edits.append((group[0][0].start_byte, group[-1][0].end_byte, replacement))
+                    continue
 
-        if (
-            rows.isdisjoint(range(first_row, last_row + 1))
-            or any(first <= start < last for first, last in metadata)
-            or (language == "go" and CGO_IMPORT.match(source, end))
-        ):
-            continue
-
-        replacement = translate_comment(source[start:end], comments_transform, first_row, rows)
-        edits.append((start, end, replacement))
+            for index, (node, _) in enumerate(group):
+                if rows.isdisjoint(row_range(node)):
+                    continue
+                replacement = translate_comment(
+                    node.text, comments_transform, node.start_point.row, rows,
+                    initial=index == 0, terminal=index == len(group) - 1,
+                )
+                edits.append((node.start_byte, node.end_byte, replacement))
 
     for node in literals:
-        row = node.start_point.row
-        if row in rows and row not in ignored_rows:
-            edits.append((node.start_byte, node.end_byte, translate_string(node, strings_transform)))
+        covered = row_range(node)
+        if rows.issuperset(covered) and ignored_rows.isdisjoint(covered):
+            replacement = translate_string(node, language, source, strings_transform, string_policy.wrap_column)
+            edits.append((node.start_byte, node.end_byte, replacement))
 
     output = []
     cursor = 0
@@ -317,9 +482,9 @@ def rewrite(language, source, rows, comments_transform, strings_transform):
     updated = b"".join(output)
     if updated != source:
         updated_comments, updated_literals = source_nodes(parser, language, updated, strings)
-        before = sorted(comments + literals, key=lambda node: node.start_byte)
-        after = sorted(updated_comments + updated_literals, key=lambda node: node.start_byte)
-        if source_signature(source, before) != source_signature(updated, after):
+        if source_signature(source, comments, literals) != source_signature(
+            updated, updated_comments, updated_literals
+        ):
             raise ValueError("the translation changed a comment or string boundary")
     return updated
 
@@ -355,10 +520,10 @@ def transform_for(policy, translate, *, formatting):
 
     translate_enabled = policy.translate and bool(policy.languages.model_pairs())
 
-    def transform(text):
+    def transform(text, *, initial=True, terminal=True):
         if translate_enabled:
             text = translate(policy.languages, text)
-        return policy.format(text) if formatting else text
+        return policy.format(text, initial=initial, terminal=terminal) if formatting else text
 
     return transform
 
@@ -381,7 +546,7 @@ def main():
     collect_transforms = [transform_for(policy, collect, formatting=False) for policy in policies]
     for path, language, staged, rows in staged_files():
         try:
-            rewrite(language, staged, rows, *collect_transforms)
+            rewrite(language, staged, rows, policies, *collect_transforms)
         except SourceSyntaxError as error:
             if language in {"cpp", "cmake"}:
                 raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
@@ -395,7 +560,7 @@ def main():
     translations = translate_batch(requests)
     if (
         all(language_text[1] == result for language_text, result in translations.items())
-        and all(policy.initial_case == policy.punctuation == "preserve" for policy in policies)
+        and not any(policy.has_style for policy in policies)
     ):
         return
 
@@ -408,7 +573,7 @@ def main():
     paths = []
     for path, language, staged, rows in files:
         try:
-            updated = rewrite(language, staged, rows, *transforms)
+            updated = rewrite(language, staged, rows, policies, *transforms)
         except (OSError, ValueError) as error:
             raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
 
