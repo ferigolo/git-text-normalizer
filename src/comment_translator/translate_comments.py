@@ -3,12 +3,14 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from difflib import diff_bytes, unified_diff
 
 from tree_sitter_language_pack import Error as ParserError
 
 from .model import configure_model_dir, repository_root
 from .parsers import language_for, language_from_shebang, parser_for
+from .string_literals import is_string_literal, translate_string
 
 BLOCK_DELIMITERS = {
     b"/*": b"*/",
@@ -53,6 +55,7 @@ PYTHON_METADATA = re.compile(
 )
 CGO_IMPORT = re.compile(rb'[ \t\r\n]*import[ \t]+"C"')
 HTML_COMMENT = re.compile(rb"<!--(?:(?!-->).)*-->[ \t\r\n]*", re.DOTALL)
+IGNORE_STRINGS = re.compile(rb"\bcomment-translator:[ \t]*ignore\b")
 SPLICE = re.compile(rb"\\[ \t]*(?:\r?\n|$)")
 
 
@@ -115,12 +118,13 @@ class SourceSyntaxError(ValueError):
     pass
 
 
-def comment_nodes(parser, language, source):
+def source_nodes(parser, language, source, strings):
     root = parser.parse(source).root_node
     if root.has_error:
         raise SourceSyntaxError(f"Tree-sitter found a syntax error in {language}")
 
     comments = []
+    literals = []
     pending = [root]
     while pending:
         node = pending.pop()
@@ -132,9 +136,11 @@ def comment_nodes(parser, language, source):
             or (kind == "html_block" and HTML_COMMENT.fullmatch(node.text))
         ):
             comments.append(node)
+        elif strings and is_string_literal(node):
+            literals.append(node)
         else:
             pending.extend(reversed(node.named_children))
-    return comments
+    return comments, literals
 
 
 def translate_batch(requests):
@@ -202,6 +208,7 @@ def translate_comment(comment, translate, first_row, rows):
     # Preserve compiler instructions and explicitly marked code samples.
     if (
         COMMENT_DIRECTIVE.match(comment)
+        or IGNORE_STRINGS.search(comment)
         or b"```" in comment
         or re.search(rb"[@\\](?:code|verbatim)\b", comment)
     ):
@@ -249,16 +256,25 @@ def source_signature(source, nodes):
     return signature, source[cursor:]
 
 
-def rewrite(language, source, rows, translate):
+def rewrite(language, source, rows, comments_transform, strings_transform):
     parser = parser_for(language)
-    comments = comment_nodes(parser, language, source)
+    strings = strings_transform is not None
+    comments, literals = source_nodes(parser, language, source, strings)
+    ignored_rows = set()
+    if strings:
+        ignored_rows = {
+            node.start_point.row + offset
+            for node in comments
+            for offset, line in enumerate(node.text.split(b"\n"))
+            if IGNORE_STRINGS.search(line)
+        }
     metadata = (
         tuple(match.span() for match in PYTHON_METADATA.finditer(source))
         if language == "python"
         else ()
     )
     edits = []
-    for node in comments:
+    for node in comments if comments_transform is not None else ():
         start, end = node.start_byte, node.end_byte
         first_row = node.start_point.row
         last_row = node.end_point.row
@@ -272,8 +288,13 @@ def rewrite(language, source, rows, translate):
         ):
             continue
 
-        replacement = translate_comment(source[start:end], translate, first_row, rows)
+        replacement = translate_comment(source[start:end], comments_transform, first_row, rows)
         edits.append((start, end, replacement))
+
+    for node in literals:
+        row = node.start_point.row
+        if row in rows and row not in ignored_rows:
+            edits.append((node.start_byte, node.end_byte, translate_string(node, strings_transform)))
 
     output = []
     cursor = 0
@@ -283,9 +304,11 @@ def rewrite(language, source, rows, translate):
     output.append(source[cursor:])
     updated = b"".join(output)
     if updated != source:
-        updated_comments = comment_nodes(parser, language, updated)
-        if source_signature(source, comments) != source_signature(updated, updated_comments):
-            raise ValueError("the translation changed a comment boundary")
+        updated_comments, updated_literals = source_nodes(parser, language, updated, strings)
+        before = sorted(comments + literals, key=lambda node: node.start_byte)
+        after = sorted(updated_comments + updated_literals, key=lambda node: node.start_byte)
+        if source_signature(source, before) != source_signature(updated, after):
+            raise ValueError("the translation changed a comment or string boundary")
     return updated
 
 
@@ -317,6 +340,14 @@ def make_patch(path, before, after):
 def main():
     root = repository_root(None)
     os.chdir(root)
+    try:
+        with (root / ".comment-translator.toml").open("rb") as file:
+            config = tomllib.load(file)
+    except FileNotFoundError:
+        config = {}
+    except ValueError as error:
+        raise RuntimeError(f".comment-translator.toml: {error}") from error
+    strings = config.get("strings", {}).get("mode") == "automatic"
     requests = {}
     files = []
 
@@ -326,7 +357,7 @@ def main():
 
     for path, language, staged, rows in staged_files():
         try:
-            rewrite(language, staged, rows, collect)
+            rewrite(language, staged, rows, collect, collect if strings else None)
         except SourceSyntaxError as error:
             if language in {"cpp", "cmake"}:
                 raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
@@ -345,7 +376,7 @@ def main():
     paths = []
     for path, language, staged, rows in files:
         try:
-            updated = rewrite(language, staged, rows, translations.__getitem__)
+            updated = rewrite(language, staged, rows, translations.__getitem__, translations.__getitem__ if strings else None)
         except (OSError, ValueError) as error:
             raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
 
@@ -367,8 +398,9 @@ def main():
             "Run git diff on the files listed above."
         ) from error
 
+    content = "text" if strings else "comments"
     for path in paths:
-        print(f"pre-commit: translated comments in {path!r}")
+        print(f"pre-commit: translated {content} in {path!r}")
 
 
 def cli():

@@ -10,3 +10,15 @@ parsers and translation model. The consuming repository can call
 
 Setup detects languages from the Git index and prepares their parsers.
 The detection uses filenames and shebangs. The hook uses the local cache.
+
+## Translate strings
+
+Add this opt-in configuration to `.comment-translator.toml`:
+
+```toml
+[strings]
+mode = "automatic"
+```
+
+Use `comment-translator: ignore` in a same-line source comment to preserve all
+strings on that line.
