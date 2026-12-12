@@ -3,7 +3,7 @@ import sys
 from functools import cache
 from pathlib import Path, PurePosixPath
 
-from tree_sitter import Parser
+from tree_sitter import Parser, Range
 from tree_sitter_language_pack import (
     CacheMissError,
     PackConfig,
@@ -52,3 +52,16 @@ def parser_for(language):
             f"The {language} parser is missing. "
             "Run make setup or translate-comments-setup --install."
         ) from error
+
+
+def parse_make_recipe(parser, node, source):
+    shell_start = next((child for child in node.named_children if child.type == "shell_text"), None)
+    if shell_start is None:
+        return None
+
+    # Start after the Make recipe modifiers and retain the file's byte offsets.
+    parser.included_ranges = [
+        Range(shell_start.start_point, node.end_point, shell_start.start_byte, node.end_byte)
+    ]
+    root = parser.parse(source).root_node
+    return None if root.has_error else root

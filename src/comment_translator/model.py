@@ -71,6 +71,8 @@ def project_languages(repo):
 
         if language is not None:
             languages.add(language)
+    if "make" in languages:
+        languages.add("bash")
     return sorted(languages)
 
 

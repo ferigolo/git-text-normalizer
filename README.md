@@ -22,3 +22,5 @@ mode = "automatic"
 
 Use `comment-translator: ignore` in a same-line source comment to preserve all
 strings on that line.
+
+Makefile recipe strings use the Bash grammar.

@@ -6,10 +6,11 @@ import sys
 import tomllib
 from difflib import diff_bytes, unified_diff
 
+from tree_sitter import Parser
 from tree_sitter_language_pack import Error as ParserError
 
 from .model import configure_model_dir, repository_root
-from .parsers import language_for, language_from_shebang, parser_for
+from .parsers import language_for, language_from_shebang, parse_make_recipe, parser_for
 from .string_literals import is_string_literal, translate_string
 
 BLOCK_DELIMITERS = {
@@ -126,6 +127,7 @@ def source_nodes(parser, language, source, strings):
     comments = []
     literals = []
     pending = [root]
+    recipe_parser = None
     while pending:
         node = pending.pop()
         kind = node.type.lower()
@@ -138,6 +140,12 @@ def source_nodes(parser, language, source, strings):
             comments.append(node)
         elif strings and is_string_literal(node):
             literals.append(node)
+        elif strings and language == "make" and kind == "recipe_line":
+            if recipe_parser is None:
+                recipe_parser = Parser(parser_for("bash").language)
+            recipe = parse_make_recipe(recipe_parser, node, source)
+            if recipe is not None:
+                pending.append(recipe)
         else:
             pending.extend(reversed(node.named_children))
     return comments, literals
