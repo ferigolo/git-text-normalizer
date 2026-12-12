@@ -50,6 +50,30 @@ Models and parsers default to `argos-packages/` and `parsers/` inside the tool's
 environment. Set `ARGOS_PACKAGES_DIR` or `GIT_TEXT_NORMALIZER_PARSER_CACHE` during
 both setup and hook execution to use different directories.
 
+## Disable or uninstall the hook
+
+Run these commands from the consuming repository using the installed tool
+environment. If the executable is already on your PATH, use
+`git-text-normalizer-init` directly.
+
+```sh
+.git-text-normalizer/.venv/bin/git-text-normalizer-init --disable
+.git-text-normalizer/.venv/bin/git-text-normalizer-init --enable
+.git-text-normalizer/.venv/bin/git-text-normalizer-init --uninstall
+.git-text-normalizer/.venv/bin/git-text-normalizer-init --uninstall --keep-config
+```
+
+Disabling preserves the installation and settings. Use `--enable` to
+re-enable the hook. Uninstalling unregisters the managed hook and
+removes its launchers, legacy scripts, and dedicated local environments,
+including their grammar and model downloads. `--keep-config` preserves
+`.git-text-normalizer.toml` and any legacy `.comment-translator.toml`.
+
+Shared caches outside the tool environment are preserved. In a shared hook
+environment, uninstall removes the tool dependency and preserves the other
+dependencies. If a custom hook calls the normalizer, uninstall preserves the
+custom script and reports that its call needs to be removed.
+
 ## Configure a project
 
 Place `.git-text-normalizer.toml` at the repository root. The hook reads the

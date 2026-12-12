@@ -9,6 +9,7 @@ from tree_sitter import Parser
 from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
+from .hook_lifecycle import hook_enabled
 from .model import configure_model_dir, repository_root
 from .parsers import language_for, language_from_shebang, parse_make_recipe, parser_for
 from .string_literals import is_string_literal, translate_string
@@ -364,6 +365,8 @@ def transform_for(policy, translate, *, formatting):
 
 def main():
     root = repository_root(None)
+    if not hook_enabled(root):
+        return
     os.chdir(root)
     policies = read_config(root)
     if not any(policy.active for policy in policies):

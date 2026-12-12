@@ -9,22 +9,18 @@ from pathlib import Path
 
 from .config import CONFIG_NAME
 from .console import log
+from .hook_lifecycle import (
+    HOOK_NAME,
+    LAUNCHER,
+    disable_hook,
+    enable_hook,
+    hook_enabled,
+    managed_wrapper,
+    uninstall_hook,
+)
 from .model import repository_root
 from .translate_comments import git
 
-HOOK_NAME = "hook.git-text-normalizer"
-LAUNCHER = r"""#!/bin/sh
-set -eu
-hooks_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-tool="$hooks_dir/.venv/bin/git-text-normalize"
-
-if [ ! -x "$tool" ]; then
-    printf '%s\n' 'Run git-text-normalizer-init to prepare the hook.' >&2
-    exit 1
-fi
-
-exec "$tool"
-"""
 DEFAULT_CONFIG = """[comments]
 translate = true
 source_language = "auto"
@@ -114,13 +110,16 @@ def git_values(repo, key):
     return result.stdout.splitlines()
 
 
-def existing_registration(repo, command, register):
+def existing_registration(repo, command, register, *, restoring=False):
     if not register:
         return False
 
     hook = git("rev-parse", "--git-path", "hooks/pre-commit", cwd=repo).removesuffix(b"\n")
     pre_commit = repo / os.fsdecode(hook)
-    if os.access(pre_commit, os.X_OK) and b"bin/git-text-normalize" in pre_commit.read_bytes():
+    if (
+        (os.access(pre_commit, os.X_OK) or (restoring and managed_wrapper(pre_commit)))
+        and b"bin/git-text-normalize" in pre_commit.read_bytes()
+    ):
         return True
 
     version = git("--version", cwd=repo)
@@ -146,7 +145,7 @@ def install(repo, args):
     if hooks.is_symlink():
         raise RuntimeError(f"{hooks} must be a directory in the repository.")
     launcher_command = hook_command(hooks)
-    registered = existing_registration(repo, launcher_command, not args.no_register)
+    registered = existing_registration(repo, launcher_command, not args.no_register, restoring=True)
 
     hooks.mkdir(exist_ok=True)
     project_manifest(hooks, args)
@@ -171,11 +170,13 @@ def install(repo, args):
     if not args.no_register and not registered:
         git("config", "--local", "--replace-all", f"{HOOK_NAME}.command", launcher_command, cwd=repo)
         git("config", "--local", "--replace-all", f"{HOOK_NAME}.event", "pre-commit", cwd=repo)
+    if not args.no_register:
+        enable_hook(repo)
     log(f"Git Text Normalizer is ready in {repo}.", "success")
 
 
 def cli():
-    parser = argparse.ArgumentParser(description="Install Git Text Normalizer in a Git repository.")
+    parser = argparse.ArgumentParser(description="Install or manage Git Text Normalizer in a Git repository.")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Git repository to set up")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--source", type=Path, help="Install from a local package checkout")
@@ -184,13 +185,30 @@ def cli():
     registration = parser.add_mutually_exclusive_group()
     registration.add_argument("--no-register", action="store_true", help="Leave Git hook registration to the project")
     registration.add_argument("--check-registration", action="store_true", help="Check that the hook is already registered")
+    registration.add_argument("--enable", action="store_true", help="Re-enable a disabled hook")
+    registration.add_argument("--disable", action="store_true", help="Disable the hook and keep its installation")
+    registration.add_argument("--uninstall", action="store_true", help="Remove the hook and its project-local installation")
+    parser.add_argument("--keep-config", action="store_true", help="Keep translation settings when uninstalling")
     args = parser.parse_args()
     if bool(args.git_url) != bool(args.tag):
         parser.error("--git-url and --tag must be used together")
+    if args.keep_config and not args.uninstall:
+        parser.error("--keep-config requires --uninstall")
+    if (args.enable or args.disable or args.uninstall or args.check_registration) and (args.source or args.git_url):
+        parser.error("Package sources can only be selected during installation")
 
     try:
         repo = repository_root(args.repo)
-        if args.check_registration:
+        if args.enable:
+            enable_hook(repo, include_legacy=True)
+            log(f"Git Text Normalizer enabled in {repo}.", "success")
+        elif args.disable:
+            disable_hook(repo)
+        elif args.uninstall:
+            uninstall_hook(repo, args.keep_config)
+        elif args.check_registration:
+            if not hook_enabled(repo):
+                raise RuntimeError("The hook is disabled. Run git-text-normalizer-init to enable it.")
             if not existing_registration(repo, hook_command(tool_directory(repo)), register=True):
                 raise RuntimeError("The hook is not registered. Run git-text-normalizer-init.")
         else:
