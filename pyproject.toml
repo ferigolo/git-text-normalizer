@@ -1,5 +1,5 @@
 [project]
-name = "comment-translator"
+name = "git-text-normalizer"
 version = "0.1.0"
 description = "Translates and formats comments and strings in staged Git changes"
 readme = "README.md"
@@ -13,9 +13,9 @@ dependencies = [
 ]
 
 [project.scripts]
-translate-comments = "comment_translator.translate_comments:cli"
-translate-comments-init = "comment_translator.install_hook:cli"
-translate-comments-setup = "comment_translator.model:cli"
+git-text-normalize = "git_text_normalizer.translate_comments:cli"
+git-text-normalizer-init = "git_text_normalizer.install_hook:cli"
+git-text-normalizer-setup = "git_text_normalizer.model:cli"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14"]

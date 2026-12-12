@@ -3,7 +3,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-CONFIG_NAME = ".comment-translator.toml"
+CONFIG_NAME = ".git-text-normalizer.toml"
 LANGUAGE_CODE = re.compile(r"[a-z]{2,3}(?:[-_][a-zA-Z0-9]+)*")
 PUNCTUATION = ".!?…。！？"
 
@@ -46,15 +46,17 @@ class TextPolicy:
 
 
 def read_config(repo: Path):
-    try:
-        with (repo / CONFIG_NAME).open("rb") as stream:
-            raw = tomllib.load(stream)
-    except FileNotFoundError:
-        raw = {}
-    except (OSError, ValueError) as error:
-        raise RuntimeError(f"{CONFIG_NAME}: {error}") from error
+    for name in (CONFIG_NAME, ".comment-translator.toml"):
+        try:
+            with (repo / name).open("rb") as stream:
+                raw = tomllib.load(stream)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"{name}: {error}") from error
+        return read_policy(raw, "comments"), read_policy(raw, "strings")
 
-    return read_policy(raw, "comments"), read_policy(raw, "strings")
+    return read_policy({}, "comments"), read_policy({}, "strings")
 
 
 def read_policy(raw, section):

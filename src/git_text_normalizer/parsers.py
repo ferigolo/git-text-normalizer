@@ -37,8 +37,10 @@ def language_from_shebang(source):
 
 @cache
 def parser_pack():
-    cache_dir = os.environ.get("COMMENT_TRANSLATOR_PARSER_CACHE") or str(
-        Path(sys.prefix) / "parsers"
+    cache_dir = (
+        os.environ.get("GIT_TEXT_NORMALIZER_PARSER_CACHE")
+        or os.environ.get("COMMENT_TRANSLATOR_PARSER_CACHE")
+        or str(Path(sys.prefix) / "parsers")
     )
     return pack_with_config(PackConfig(cache_dir=cache_dir))
 
@@ -50,7 +52,7 @@ def parser_for(language):
     except CacheMissError as error:
         raise RuntimeError(
             f"The {language} parser is missing. "
-            "Run make setup or translate-comments-setup --install."
+            "Run make setup or git-text-normalizer-setup --install."
         ) from error
 
 

@@ -12,14 +12,14 @@ from .config import CONFIG_NAME
 from .model import repository_root
 from .translate_comments import git
 
-HOOK_NAME = "hook.comment-translator"
+HOOK_NAME = "hook.git-text-normalizer"
 LAUNCHER = r"""#!/bin/sh
 set -eu
 hooks_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-tool="$hooks_dir/.venv/bin/translate-comments"
+tool="$hooks_dir/.venv/bin/git-text-normalize"
 
 if [ ! -x "$tool" ]; then
-    printf '%s\n' 'Run translate-comments-init to prepare the hook.' >&2
+    printf '%s\n' 'Run git-text-normalizer-init to prepare the hook.' >&2
     exit 1
 fi
 
@@ -42,10 +42,10 @@ initial_case = "preserve"
 punctuation = "preserve"
 """
 PROJECT = """[project]
-name = "comment-translator-hook"
+name = "git-text-normalizer-hook"
 version = "0.1.0"
 requires-python = ">=3.14,<3.15"
-dependencies = ["comment-translator"]
+dependencies = ["git-text-normalizer"]
 
 [tool.uv]
 package = false
@@ -65,7 +65,7 @@ def has_tool_dependency(project):
     with project.open("rb") as stream:
         dependencies = tomllib.load(stream).get("project", {}).get("dependencies", [])
     return any(
-        re.match(r"comment[-_]translator(?:$|[\s\[<>=!~;@])", dependency, re.I)
+        re.match(r"git[-_]text[-_]normalizer(?:$|[\s\[<>=!~;@])", dependency, re.I)
         for dependency in dependencies
     )
 
@@ -75,33 +75,33 @@ def tool_directory(repo):
     manifest = legacy / "pyproject.toml"
     if manifest.is_file() and has_tool_dependency(manifest):
         return legacy
-    return repo / ".comment-translator"
+    return repo / ".git-text-normalizer"
 
 
 def hook_command(directory):
-    return f"./{directory.name}/comment-translator"
+    return f"./{directory.name}/git-text-normalizer"
 
 
 def project_manifest(hooks_dir, args):
     project = hooks_dir / "pyproject.toml"
     if project.exists():
         if not has_tool_dependency(project):
-            raise RuntimeError(f"{project} exists and has no comment-translator dependency.")
+            raise RuntimeError(f"{project} exists and has no git-text-normalizer dependency.")
         return
 
     source = ""
     if args.source:
         path = args.source.resolve(strict=True)
         with (path / "pyproject.toml").open("rb") as stream:
-            if tomllib.load(stream).get("project", {}).get("name") != "comment-translator":
-                raise RuntimeError(f"{path} is not a comment-translator checkout.")
+            if tomllib.load(stream).get("project", {}).get("name") != "git-text-normalizer":
+                raise RuntimeError(f"{path} is not a git-text-normalizer checkout.")
         source = "path = " + json.dumps(os.path.relpath(path, hooks_dir))
     elif args.git_url:
         source = "git = " + json.dumps(args.git_url) + ", tag = " + json.dumps(args.tag)
 
     manifest = PROJECT
     if source:
-        manifest += "\n[tool.uv.sources]\ncomment-translator = { " + source + " }\n"
+        manifest += "\n[tool.uv.sources]\ngit-text-normalizer = { " + source + " }\n"
     create_if_absent(project, manifest)
 
 
@@ -120,7 +120,7 @@ def existing_registration(repo, command, register):
 
     hook = git("rev-parse", "--git-path", "hooks/pre-commit", cwd=repo).removesuffix(b"\n")
     pre_commit = repo / os.fsdecode(hook)
-    if os.access(pre_commit, os.X_OK) and b"bin/translate-comments" in pre_commit.read_bytes():
+    if os.access(pre_commit, os.X_OK) and b"bin/git-text-normalize" in pre_commit.read_bytes():
         return True
 
     version = git("--version", cwd=repo)
@@ -141,7 +141,7 @@ def existing_registration(repo, command, register):
 def install(repo, args):
     uv = shutil.which("uv")
     if uv is None:
-        raise RuntimeError("Install uv before running translate-comments-init.")
+        raise RuntimeError("Install uv before running git-text-normalizer-init.")
     hooks = tool_directory(repo)
     if hooks.is_symlink():
         raise RuntimeError(f"{hooks} must be a directory in the repository.")
@@ -164,16 +164,16 @@ def install(repo, args):
     if (hooks / "uv.lock").exists():
         command.append("--locked")
     subprocess.run(command, cwd=repo, env=environment, check=True)
-    subprocess.run([str(venv / "bin/translate-comments-setup"), "--install"], cwd=repo, check=True)
+    subprocess.run([str(venv / "bin/git-text-normalizer-setup"), "--install"], cwd=repo, check=True)
 
     if not args.no_register and not registered:
         git("config", "--local", "--replace-all", f"{HOOK_NAME}.command", launcher_command, cwd=repo)
         git("config", "--local", "--replace-all", f"{HOOK_NAME}.event", "pre-commit", cwd=repo)
-    print(f"Comment translator is ready in {repo}.")
+    print(f"Git Text Normalizer is ready in {repo}.")
 
 
 def cli():
-    parser = argparse.ArgumentParser(description="Install the comment translator in a Git repository.")
+    parser = argparse.ArgumentParser(description="Install Git Text Normalizer in a Git repository.")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Git repository to set up")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--source", type=Path, help="Install from a local package checkout")
@@ -190,10 +190,10 @@ def cli():
         repo = repository_root(args.repo)
         if args.check_registration:
             if not existing_registration(repo, hook_command(tool_directory(repo)), register=True):
-                raise RuntimeError("The hook is not registered. Run translate-comments-init.")
+                raise RuntimeError("The hook is not registered. Run git-text-normalizer-init.")
         else:
             install(repo, args)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"translate-comments-init: {error}", file=sys.stderr)
+        print(f"git-text-normalizer-init: {error}", file=sys.stderr)
         return 1
     return 0

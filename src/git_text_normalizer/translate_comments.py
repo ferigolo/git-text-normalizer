@@ -56,7 +56,7 @@ PYTHON_METADATA = re.compile(
 )
 CGO_IMPORT = re.compile(rb'[ \t\r\n]*import[ \t]+"C"')
 HTML_COMMENT = re.compile(rb"<!--(?:(?!-->).)*-->[ \t\r\n]*", re.DOTALL)
-IGNORE_STRINGS = re.compile(rb"\bcomment-translator:[ \t]*ignore\b")
+IGNORE_STRINGS = re.compile(rb"\b(?:git-text-normalizer|comment-translator):[ \t]*ignore\b")
 SPLICE = re.compile(rb"\\[ \t]*(?:\r?\n|$)")
 
 
@@ -157,7 +157,7 @@ def translate_batch(requests):
 
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "comment_translator.translate_locally"],
+            [sys.executable, "-m", "git_text_normalizer.translate_locally"],
             input=json.dumps([
                 (text, languages.source, languages.target, languages.auto_sources)
                 for languages, text in requests

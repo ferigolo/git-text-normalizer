@@ -50,7 +50,7 @@ def translation_model(source, target):
             return model
     raise RuntimeError(
         f"The {source} to {target} translation model is missing. "
-        "Run translate-comments-setup --install."
+        "Run git-text-normalizer-setup --install."
     )
 
 

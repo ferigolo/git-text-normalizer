@@ -159,6 +159,6 @@ def cli():
     except (
         OSError, ParserError, RuntimeError, ValueError, subprocess.SubprocessError
     ) as error:
-        print(f"translate-comments-setup: {error}", file=sys.stderr)
+        print(f"git-text-normalizer-setup: {error}", file=sys.stderr)
         return 1
     return 0
