@@ -2,11 +2,13 @@ import argparse
 import os
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
+from .console import log
 from .parsers import language_for, language_from_shebang, parser_for, parser_pack
 
 MODEL_VERSION = "1.9"
@@ -87,19 +89,20 @@ def prepare_models(policies, install):
                 if (source, target) == ("pt", "en") and model.package_version == MODEL_VERSION
             ), None)
             model = preferred or max(models, key=lambda item: Version(item.package_version))
-            print(f"Downloading translation model: {source} -> {target} ({model.package_version})", flush=True)
+            log(f"Downloading translation model: {source} -> {target} ({model.package_version})")
             package.install_from_path(model.download())
 
     for source, target in sorted(required):
         translation_model(source, target)
-    print("Verified translation models: " + ", ".join(f"{source} -> {target}" for source, target in sorted(required)))
+    models = ", ".join(f"{source} -> {target}" for source, target in sorted(required))
+    log(f"Verified translation models: {models}", "success")
 
 
 def project_languages(repo):
     from .translate_comments import git
 
     repo = repository_root(repo)
-    languages = set()
+    languages = Counter()
     index = git("ls-files", "--stage", "-z", cwd=repo)
     for entry in index.split(b"\0")[:-1]:
         metadata, path = entry.split(b"\t", 1)
@@ -117,27 +120,42 @@ def project_languages(repo):
             language = language_from_shebang(prefix)
 
         if language is not None:
-            languages.add(language)
-    if "make" in languages:
-        languages.add("bash")
-    return sorted(languages)
+            languages[language] += 1
+    return languages
 
 
 def prepare_parsers(repo, install):
     languages = project_languages(repo)
-    if install and languages:
-        pack = parser_pack()
-        missing = [language for language in languages if not pack.has_parser(language)]
-        if missing:
-            print(f"Downloading parsers: {', '.join(missing)}", flush=True)
-            pack.download(missing)
+    if not languages:
+        log("Detected languages (Git index): none")
+        return
 
-    for language in languages:
-        parser_for(language)
-    if languages:
-        print(f"Verified parsers: {', '.join(languages)}")
-    else:
-        print("No recognized languages in tracked files.")
+    detected = ", ".join(
+        f"{language} ({count} {'file' if count == 1 else 'files'})"
+        for language, count in sorted(languages.items())
+    )
+    log(f"Detected languages (Git index): {detected}")
+
+    grammars = set(languages)
+    if "make" in languages:
+        grammars.add("bash")
+        log("Makefile recipes also require the Bash grammar.")
+    log(f"Required Tree-sitter grammars: {', '.join(sorted(grammars))}")
+
+    pack = parser_pack()
+    missing = sorted(grammar for grammar in grammars if not pack.has_parser(grammar))
+    cached = sorted(grammars.difference(missing))
+    log(f"Cached grammars: {', '.join(cached) or 'none'}")
+
+    if missing and install:
+        log(f"Downloading missing grammars: {', '.join(missing)}")
+        pack.download(missing)
+    elif missing:
+        log(f"Missing grammars: {', '.join(missing)}", "warning")
+
+    for grammar in sorted(grammars):
+        parser_for(grammar)
+    log(f"Verified grammars: {', '.join(sorted(grammars))}", "success")
 
 
 def cli():
@@ -155,10 +173,12 @@ def cli():
         policies = read_config(repo)
         if any(policy.active for policy in policies):
             prepare_parsers(repo, args.install)
+        else:
+            log("Grammar setup skipped because translation and formatting are disabled.")
         prepare_models(policies, args.install)
     except (
         OSError, ParserError, RuntimeError, ValueError, subprocess.SubprocessError
     ) as error:
-        print(f"git-text-normalizer-setup: {error}", file=sys.stderr)
+        log(f"git-text-normalizer-setup: {error}", "error")
         return 1
     return 0

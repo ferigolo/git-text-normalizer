@@ -4,11 +4,11 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
 from .config import CONFIG_NAME
+from .console import log
 from .model import repository_root
 from .translate_comments import git
 
@@ -163,13 +163,15 @@ def install(repo, args):
     command = [uv, "sync", "--project", str(hooks)]
     if (hooks / "uv.lock").exists():
         command.append("--locked")
+    log(f"Synchronizing the tool environment in {hooks.relative_to(repo)}/.")
     subprocess.run(command, cwd=repo, env=environment, check=True)
+    log("Preparing Tree-sitter grammars and translation models.")
     subprocess.run([str(venv / "bin/git-text-normalizer-setup"), "--install"], cwd=repo, check=True)
 
     if not args.no_register and not registered:
         git("config", "--local", "--replace-all", f"{HOOK_NAME}.command", launcher_command, cwd=repo)
         git("config", "--local", "--replace-all", f"{HOOK_NAME}.event", "pre-commit", cwd=repo)
-    print(f"Git Text Normalizer is ready in {repo}.")
+    log(f"Git Text Normalizer is ready in {repo}.", "success")
 
 
 def cli():
@@ -194,6 +196,6 @@ def cli():
         else:
             install(repo, args)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"git-text-normalizer-init: {error}", file=sys.stderr)
+        log(f"git-text-normalizer-init: {error}", "error")
         return 1
     return 0

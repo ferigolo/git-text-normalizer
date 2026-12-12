@@ -36,6 +36,17 @@ repository root. Its pre-commit hook can then call `git-text-normalize` directly
 In `remote-desktop-app`, `make setup` already performs this setup. Run the setup
 again when adding a parser or changing translation language pairs.
 
+Setup reports the languages it detected in the Git index, the Tree-sitter
+grammars they require, and which grammars are already cached or downloading.
+Interactive terminals show colored setup output. Set `NO_COLOR=1` to disable it.
+
+After adding a file in a new language with `git add`, rerun
+`git-text-normalizer-setup --install` in the tool environment. The hook uses
+cached grammars. If it needs a missing grammar, it stops the commit and
+reports it instead of downloading it. If you stage the removal of the last
+file in a language, that language drops out of the next setup scan. The
+grammar stays cached for reuse, even when another project shares the cache.
+
 Models and parsers default to `argos-packages/` and `parsers/` inside the tool's
 environment. Set `ARGOS_PACKAGES_DIR` or `GIT_TEXT_NORMALIZER_PARSER_CACHE` during
 both setup and hook execution to use different directories.
