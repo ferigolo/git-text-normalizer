@@ -33,19 +33,18 @@ With older Git or a project-managed hook pipeline, use `--no-register` and run
 To add the package to a project that already manages its own environment, declare
 it as a dependency there and run `git-text-normalizer-setup --install` from the
 repository root. Its pre-commit hook can then call `git-text-normalize` directly.
-In `remote-desktop-app`, `make setup` already performs this setup. Run the setup
-again when adding a parser or changing translation language pairs.
+Rerun setup when changing translation language pairs.
 
 Setup reports the languages it detected in the Git index, the Tree-sitter
 grammars they require, and which grammars are already cached or downloading.
 Interactive terminals show colored setup output. Set `NO_COLOR=1` to disable it.
 
-After adding a file in a new language with `git add`, rerun
-`git-text-normalizer-setup --install` in the tool environment. The hook uses
-cached grammars. If it needs a missing grammar, it stops the commit and
-reports it instead of downloading it. If you stage the removal of the last
-file in a language, that language drops out of the next setup scan. The
-grammar stays cached for reuse, even when another project shares the cache.
+When a staged file needs a grammar, the hook uses the cache or downloads the
+missing grammar automatically. The commit continues once the grammar is
+available. If the download fails, the hook reports the grammar and leaves
+the staged files intact. Stage the removal of the last file in a language
+for it to drop out of the next setup scan. Its grammar stays cached for
+reuse, even when another project shares the cache.
 
 Models and parsers default to `argos-packages/` and `parsers/` inside the tool's
 environment. Set `ARGOS_PACKAGES_DIR` or `GIT_TEXT_NORMALIZER_PARSER_CACHE` during
@@ -108,4 +107,5 @@ tracked in the Git index, including files staged for the first time.
 
 The translation patch updates the Git index and working copy together. If an
 affected file has unstaged edits, the hook stops the commit and preserves both
-versions. The hook uses the local cache and does not download models or parsers.
+versions. A commit can use the network to fetch a missing grammar. Translation
+models are prepared during setup.

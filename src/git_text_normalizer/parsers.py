@@ -6,11 +6,14 @@ from pathlib import Path, PurePosixPath
 from tree_sitter import Parser, Range
 from tree_sitter_language_pack import (
     CacheMissError,
+    Error as ParserError,
     PackConfig,
     detect_language,
     detect_language_from_content,
     pack_with_config,
 )
+
+from .console import log
 
 # These cases are ambiguous or incorrectly detected by the catalog.
 LANGUAGE_OVERRIDES = {
@@ -46,14 +49,27 @@ def parser_pack():
 
 
 @cache
-def parser_for(language):
+def parser_for(language, *, fetch_missing=False):
+    pack = parser_pack()
     try:
-        return Parser(parser_pack().language_cache_only(language))
+        grammar = pack.language_cache_only(language)
     except CacheMissError as error:
-        raise RuntimeError(
-            f"The {language} parser is missing. "
-            "Run make setup or git-text-normalizer-setup --install."
-        ) from error
+        if not fetch_missing:
+            raise RuntimeError(
+                f"The {language} parser is missing. "
+                "Run git-text-normalizer-setup --install to prepare the cache."
+            ) from error
+
+        log(f"Downloading missing grammar: {language}")
+        try:
+            pack.download([language])
+            grammar = pack.language_cache_only(language)
+        except ParserError as download_error:
+            raise RuntimeError(
+                f"Could not prepare the {language} grammar: {download_error}"
+            ) from download_error
+
+    return Parser(grammar)
 
 
 def parse_make_recipe(parser, node, source):

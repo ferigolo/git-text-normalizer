@@ -142,7 +142,7 @@ def source_nodes(parser, language, source, strings):
             literals.append(node)
         elif strings and language == "make" and kind == "recipe_line":
             if recipe_parser is None:
-                recipe_parser = Parser(parser_for("bash").language)
+                recipe_parser = Parser(parser_for("bash", fetch_missing=True).language)
             recipe = parse_make_recipe(recipe_parser, node, source)
             if recipe is not None:
                 pending.append(recipe)
@@ -268,7 +268,7 @@ def source_signature(source, nodes):
 
 
 def rewrite(language, source, rows, comments_transform, strings_transform):
-    parser = parser_for(language)
+    parser = parser_for(language, fetch_missing=True)
     strings = strings_transform is not None
     comments, literals = source_nodes(parser, language, source, strings)
     ignored_rows = set()
