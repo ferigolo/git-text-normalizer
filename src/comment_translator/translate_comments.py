@@ -8,7 +8,7 @@ from difflib import diff_bytes, unified_diff
 from tree_sitter_language_pack import Error as ParserError
 
 from .model import configure_model_dir, repository_root
-from .parsers import language_for, parser_for
+from .parsers import language_for, language_from_shebang, parser_for
 
 BLOCK_DELIMITERS = {
     b"/*": b"*/",
@@ -84,7 +84,7 @@ def staged_files():
             continue
 
         staged = git("cat-file", "blob", new_oid.decode("ascii"))
-        language = language_for(path)
+        language = language_for(path) or language_from_shebang(staged[:512])
         if language is None or b"\0" in staged:
             continue
 

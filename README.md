@@ -8,4 +8,5 @@ Run `uv sync --locked` to install the package and
 parsers and translation model. The consuming repository can call
 `translate-comments` from its pre-commit hook.
 
-The initial parsers cover C++ and CMake.
+Setup detects languages from the Git index and prepares their parsers.
+The detection uses filenames and shebangs. The hook uses the local cache.

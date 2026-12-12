@@ -7,22 +7,32 @@ from tree_sitter import Parser
 from tree_sitter_language_pack import (
     CacheMissError,
     PackConfig,
+    detect_language,
+    detect_language_from_content,
     pack_with_config,
 )
 
-CPP_EXTENSIONS = {
-    ".c++", ".cc", ".cpp", ".cxx", ".C", ".H", ".h", ".h++", ".hh", ".hpp",
-    ".hxx", ".inl", ".ipp", ".tpp", ".ixx", ".cppm", ".mpp",
+# These cases are ambiguous or incorrectly detected by the catalog.
+LANGUAGE_OVERRIDES = {
+    "CMakeLists.txt": "cmake",
+    ".C": "cpp",
+    ".H": "cpp",
+    ".h": "cpp",
+    ".jsx": "tsx",
 }
 
 
 def language_for(path):
     name = PurePosixPath(os.fsdecode(path))
-    if name.name == "CMakeLists.txt" or name.suffix == ".cmake":
-        return "cmake"
-    if name.suffix in CPP_EXTENSIONS:
-        return "cpp"
-    return None
+    override = LANGUAGE_OVERRIDES.get(name.name) or LANGUAGE_OVERRIDES.get(name.suffix)
+    return override or detect_language(os.fsencode(name.name).decode("utf-8", "replace"))
+
+
+def language_from_shebang(source):
+    if not source.startswith((b"#!", b"\xef\xbb\xbf#!")):
+        return None
+    shebang = source.split(b"\n", 1)[0].decode("utf-8-sig", "replace")
+    return detect_language_from_content(shebang + "\n")
 
 
 @cache

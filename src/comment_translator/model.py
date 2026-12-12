@@ -6,7 +6,7 @@ from pathlib import Path
 
 from tree_sitter_language_pack import Error as ParserError
 
-from .parsers import language_for, parser_for, parser_pack
+from .parsers import language_for, language_from_shebang, parser_for, parser_pack
 
 MODEL_VERSION = "1.9"
 
@@ -56,11 +56,19 @@ def project_languages(repo):
     index = git("ls-files", "--stage", "-z", cwd=repo)
     for entry in index.split(b"\0")[:-1]:
         metadata, path = entry.split(b"\t", 1)
-        mode, _, stage = metadata.split()
+        mode, oid, stage = metadata.split()
         if stage != b"0" or mode not in (b"100644", b"100755"):
             continue
 
         language = language_for(path)
+        if language is None:
+            command = ["git", "cat-file", "blob", oid.decode("ascii")]
+            with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE) as blob:
+                prefix = blob.stdout.read(512)
+                if len(prefix) < 512 and blob.wait():
+                    raise subprocess.CalledProcessError(blob.returncode, command)
+            language = language_from_shebang(prefix)
+
         if language is not None:
             languages.add(language)
     return sorted(languages)
