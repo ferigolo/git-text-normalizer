@@ -1,7 +1,7 @@
 import re
 from textwrap import wrap
 
-from .layout import columns, line_ending, line_prefix
+from .layout import columns, line_ending, line_prefix, line_suffix
 
 STRING_NODES = {
     "encapsed_string",
@@ -116,7 +116,7 @@ def wrap_literal(node, language, source, quote, content, width):
     wrappers = int(parenthesized)
     text = content.decode("utf-8")
     first = columns(prefix)
-    right = source[node.end_byte :].split(b"\n", 1)[0].rstrip(b"\r")
+    right = line_suffix(source, node.end_byte).rstrip(b"\r")
     if first + len(text) + 2 + wrappers * 2 + columns(right) <= width:
         return None
 

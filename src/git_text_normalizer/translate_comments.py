@@ -11,7 +11,7 @@ from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
 from .hook_lifecycle import hook_enabled
-from .layout import columns, line_ending, line_prefix
+from .layout import columns, line_ending, line_prefix, line_suffix
 from .model import configure_model_dir, repository_root
 from .parsers import language_for, language_from_shebang, parse_make_recipe, parser_for
 from .string_literals import literal_parts, translate_string
@@ -354,7 +354,7 @@ def comment_runs(comments, source):
 def block_paragraphs(node, source, language):
     raw = node.text
     indent = line_prefix(source, node.start_byte)
-    tail = source[node.end_byte :].split(b"\n", 1)[0].strip()
+    tail = line_suffix(source, node.end_byte).strip()
     if (
         language not in SLASH_BLOCK_LANGUAGES or indent.strip(b" \t") or tail
         or not raw.startswith(b"/*") or raw.startswith((b"/**", b"/*!"))
