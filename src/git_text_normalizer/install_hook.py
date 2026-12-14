@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import CONFIG_NAME
 from .console import log
+from .git_repository import git, git_config, repository_root
 from .hook_lifecycle import (
     HOOK_NAME,
     LAUNCHER,
@@ -18,8 +19,6 @@ from .hook_lifecycle import (
     managed_wrapper,
     uninstall_hook,
 )
-from .model import repository_root
-from .translate_comments import git
 
 DEFAULT_CONFIG = """[comments]
 translate = true
@@ -105,15 +104,6 @@ def project_manifest(hooks_dir, args):
     create_if_absent(project, manifest)
 
 
-def git_values(repo, key):
-    result = subprocess.run(
-        ["git", "config", "--get-all", key], cwd=repo, capture_output=True, text=True
-    )
-    if result.returncode not in (0, 1):
-        result.check_returncode()
-    return result.stdout.splitlines()
-
-
 def existing_registration(repo, command, register, *, restoring=False):
     if not register:
         return False
@@ -134,8 +124,8 @@ def existing_registration(repo, command, register, *, restoring=False):
             f"Run with --no-register and add {command} to your hook."
         )
 
-    commands = git_values(repo, f"{HOOK_NAME}.command")
-    events = git_values(repo, f"{HOOK_NAME}.event")
+    commands = git_config(repo, "--get-all", f"{HOOK_NAME}.command", absent_ok=True)
+    events = git_config(repo, "--get-all", f"{HOOK_NAME}.event", absent_ok=True)
     if (commands and set(commands) != {command}) or (events and set(events) != {"pre-commit"}):
         raise RuntimeError(f"The Git hook name {HOOK_NAME} is already in use.")
     return bool(commands and events)

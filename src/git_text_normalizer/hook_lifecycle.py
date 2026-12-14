@@ -10,6 +10,7 @@ from packaging.utils import canonicalize_name
 
 from .config import CONFIG_NAME
 from .console import log
+from .git_repository import git, git_config
 
 HOOK_NAME = "hook.git-text-normalizer"
 LEGACY_HOOK_NAME = "hook.comment-translator"
@@ -67,15 +68,6 @@ MANAGED_HOOKS = {
 }
 
 
-def git_config(repo, *args, absent_ok=False):
-    result = subprocess.run(
-        ["git", "config", *args], cwd=repo, capture_output=True, text=True
-    )
-    if not (absent_ok and result.returncode in (1, 5)):
-        result.check_returncode()
-    return result.stdout.splitlines()
-
-
 def hook_enabled(repo):
     values = git_config(repo, "--bool", "--get", f"{HOOK_NAME}.enabled", absent_ok=True)
     return values != ["false"]
@@ -90,8 +82,6 @@ def managed_wrapper(path):
 
 
 def active_pre_commit(repo):
-    from .translate_comments import git
-
     path = repo / os.fsdecode(
         git("rev-parse", "--git-path", "hooks/pre-commit", cwd=repo).removesuffix(b"\n")
     )

@@ -10,9 +10,10 @@ from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
 from .git_patch import apply_edits, make_patch
+from .git_repository import git, repository_root
 from .hook_lifecycle import hook_enabled
 from .layout import columns, line_ending, line_prefix, line_suffix
-from .model import configure_model_dir, repository_root
+from .model import configure_model_dir
 from .parsers import language_for, language_from_shebang, parse_make_recipe, parser_for
 from .string_literals import literal_parts, translate_string
 
@@ -68,16 +69,6 @@ SLASH_BLOCK_LANGUAGES = {
 PLAIN_LINE_COMMENT = re.compile(rb"(//|#|--|[!;%]) ([^\r\n]+)\r?\n?")
 STRUCTURED_COMMENT_LINE = re.compile(rb"^(?:[-+*>|][ \t]|\d+[.)][ \t]|(?:TODO|FIXME|NOTE|XXX):)")
 CODE_FENCE = re.compile(rb"[ \t]*(`{3,})([^\r\n]*)\r?\n?")
-
-
-def git(*args, patch=None, cwd=None):
-    return subprocess.run(
-        ["git", *args],
-        input=patch,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        check=True,
-    ).stdout
 
 
 def staged_files():

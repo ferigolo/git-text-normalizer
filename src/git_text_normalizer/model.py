@@ -9,6 +9,7 @@ from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
 from .console import log
+from .git_repository import git, repository_root
 from .parsers import language_for, language_from_shebang, parser_for, parser_pack
 
 MODEL_VERSION = "1.9"
@@ -19,13 +20,6 @@ def configure_model_dir():
         "ARGOS_PACKAGES_DIR", str(Path(sys.prefix) / "argos-packages")
     )
     os.environ["ARGOS_MODEL_PROVIDER"] = "OPENNMT"
-
-
-def repository_root(repo):
-    from .translate_comments import git
-
-    root = git("rev-parse", "--show-toplevel", cwd=repo).removesuffix(b"\n")
-    return Path(os.fsdecode(root))
 
 
 def prepare_models(policies, install):
@@ -99,8 +93,6 @@ def prepare_models(policies, install):
 
 
 def project_languages(repo):
-    from .translate_comments import git
-
     repo = repository_root(repo)
     languages = Counter()
     index = git("ls-files", "--stage", "-z", cwd=repo)
