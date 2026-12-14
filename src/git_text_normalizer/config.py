@@ -82,7 +82,7 @@ def read_policy(raw, section):
 
     options = raw.get(section, {})
     if not isinstance(options, dict):
-        raise TypeError(f"{CONFIG_NAME}: [{section}] must be a TOML table")
+        raise RuntimeError(f"{CONFIG_NAME}: [{section}] must be a TOML table")
 
     allowed = {
         "translate",

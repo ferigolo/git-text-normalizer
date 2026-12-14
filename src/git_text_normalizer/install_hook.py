@@ -7,6 +7,9 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
 from .config import CONFIG_NAME
 from .console import log
 from .git_repository import git, git_config, repository_root
@@ -64,7 +67,7 @@ def has_tool_dependency(project):
     with project.open("rb") as stream:
         dependencies = tomllib.load(stream).get("project", {}).get("dependencies", [])
     return any(
-        re.match(r"git[-_]text[-_]normalizer(?:$|[\s\[<>=!~;@])", dependency, re.I)
+        canonicalize_name(Requirement(dependency).name) == "git-text-normalizer"
         for dependency in dependencies
     )
 
