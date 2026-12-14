@@ -3,13 +3,13 @@ import os
 import re
 import subprocess
 import sys
-from difflib import diff_bytes, unified_diff
 from textwrap import wrap
 
 from tree_sitter import Parser
 from tree_sitter_language_pack import Error as ParserError
 
 from .config import read_config
+from .git_patch import apply_edits, make_patch
 from .hook_lifecycle import hook_enabled
 from .layout import columns, line_ending, line_prefix, line_suffix
 from .model import configure_model_dir, repository_root
@@ -105,11 +105,6 @@ def staged_files():
         rows = changed_rows(path)
         if rows:
             yield path, language, staged, rows
-
-
-def lines(data):
-    # Git splits lines on LF. Preserve CRLF and missing final newlines.
-    return re.findall(rb"[^\n]*\n|[^\n]+$", data)
 
 
 def changed_rows(path):
@@ -447,7 +442,7 @@ def reflow_comment(group, source, language, translate, policy):
 
 
 def source_signature(source, comments, literals):
-    """Compare code and the boundary of each logical comment or literal."""
+    """Keep code bytes and text boundaries while allowing adjacent comments to reflow."""
     nodes = sorted(
         [
             (node.start_byte, node.start_byte + len(node.text.rstrip(b"\r\n")), "comment")
@@ -465,7 +460,9 @@ def source_signature(source, comments, literals):
     return signature, source[cursor:]
 
 
-def rewrite(language, source, rows, policies, comments_transform, strings_transform):
+def rewrite_edits(
+    language, source, rows, policies, comments_transform, strings_transform
+):
     comment_policy, string_policy = policies
     parser = parser_for(language, fetch_missing=True)
     strings = strings_transform is not None
@@ -485,6 +482,11 @@ def rewrite(language, source, rows, policies, comments_transform, strings_transf
         else ()
     )
     edits = []
+
+    def record_edit(start, end, replacement):
+        if replacement != source[start:end]:
+            edits.append((start, end, replacement))
+
     if comments_transform is not None:
         for group in comment_runs(comments, source):
             if any(
@@ -496,7 +498,7 @@ def rewrite(language, source, rows, policies, comments_transform, strings_transf
             if all(rows.issuperset(row_range(node)) for node, _ in group):
                 replacement = reflow_comment(group, source, language, comments_transform, comment_policy)
                 if replacement is not None:
-                    edits.append((group[0][0].start_byte, group[-1][0].end_byte, replacement))
+                    record_edit(group[0][0].start_byte, group[-1][0].end_byte, replacement)
                     continue
 
             for index, (node, _) in enumerate(group):
@@ -506,53 +508,26 @@ def rewrite(language, source, rows, policies, comments_transform, strings_transf
                     node.text, comments_transform, node.start_point.row, rows,
                     initial=index == 0, terminal=index == len(group) - 1,
                 )
-                edits.append((node.start_byte, node.end_byte, replacement))
+                record_edit(node.start_byte, node.end_byte, replacement)
 
     for node in literals:
         covered = row_range(node)
         if rows.issuperset(covered) and ignored_rows.isdisjoint(covered):
             replacement = translate_string(node, language, source, strings_transform, string_policy.wrap_column)
-            edits.append((node.start_byte, node.end_byte, replacement))
+            record_edit(node.start_byte, node.end_byte, replacement)
 
-    output = []
-    cursor = 0
-    for start, end, replacement in sorted(edits):
-        output.extend((source[cursor:start], replacement))
-        cursor = end
-    output.append(source[cursor:])
-    updated = b"".join(output)
-    if updated != source:
-        updated_comments, updated_literals = source_nodes(parser, language, updated, strings)
+    edits.sort()
+    if edits:
+        updated = apply_edits(source, edits)
+        try:
+            updated_comments, updated_literals = source_nodes(parser, language, updated, strings)
+        except SourceSyntaxError as error:
+            raise ValueError(f"the rewrite produced invalid syntax: {error}") from error
         if source_signature(source, comments, literals) != source_signature(
             updated, updated_comments, updated_literals
         ):
             raise ValueError("the translation changed a comment or string boundary")
-    return updated
-
-
-def quote_git_path(path):
-    # Quote paths in the format Git accepts in patches.
-    quoted = b"".join(
-        bytes([byte])
-        if 32 <= byte < 127 and byte not in (ord('"'), ord("\\"))
-        else f"\\{byte:03o}".encode("ascii")
-        for byte in path
-    )
-    return b'"' + quoted + b'"'
-
-
-def make_patch(path, before, after):
-    diff = diff_bytes(
-        unified_diff,
-        lines(before),
-        lines(after),
-        fromfile=quote_git_path(b"a/" + path),
-        tofile=quote_git_path(b"b/" + path),
-    )
-    return b"".join(
-        line if line.endswith(b"\n") else line + b"\n\\ No newline at end of file\n"
-        for line in diff
-    )
+    return edits
 
 
 def transform_for(policy, translate, *, formatting):
@@ -587,7 +562,7 @@ def main():
     collect_transforms = [transform_for(policy, collect, formatting=False) for policy in policies]
     for path, language, staged, rows in staged_files():
         try:
-            rewrite(language, staged, rows, policies, *collect_transforms)
+            rewrite_edits(language, staged, rows, policies, *collect_transforms)
         except SourceSyntaxError as error:
             if language in {"cpp", "cmake"}:
                 raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
@@ -614,12 +589,12 @@ def main():
     paths = []
     for path, language, staged, rows in files:
         try:
-            updated = rewrite(language, staged, rows, policies, *transforms)
+            edits = rewrite_edits(language, staged, rows, policies, *transforms)
         except (OSError, ValueError) as error:
             raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
 
-        if updated != staged:
-            patches.append(make_patch(path, staged, updated))
+        if edits:
+            patches.append(make_patch(path, staged, edits))
             paths.append(os.fsdecode(path))
 
     if not patches:
