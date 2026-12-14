@@ -67,6 +67,7 @@ SLASH_BLOCK_LANGUAGES = {
 }
 PLAIN_LINE_COMMENT = re.compile(rb"(//|#|--|[!;%]) ([^\r\n]+)\r?\n?")
 STRUCTURED_COMMENT_LINE = re.compile(rb"^(?:[-+*>|][ \t]|\d+[.)][ \t]|(?:TODO|FIXME|NOTE|XXX):)")
+CODE_FENCE = re.compile(rb"[ \t]*(`{3,})([^\r\n]*)\r?\n?")
 
 
 def git(*args, patch=None, cwd=None):
@@ -236,14 +237,19 @@ def protected_comment(comment):
 
 def prose(line):
     body = line.strip(b" \t\r")
-    return (
-        body
-        and body == line.rstrip(b" \t\r")
-        and b"`" not in body
-        and not DIRECTIVE.search(body)
-        and not STRUCTURED_COMMENT_LINE.match(body)
-        and any(char.isalpha() for char in body.decode("utf-8"))
-    )
+    if (
+        not body
+        or body != line.rstrip(b" \t\r")
+        or b"`" in body
+        or DIRECTIVE.search(body)
+        or STRUCTURED_COMMENT_LINE.match(body)
+    ):
+        return False
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return any(char.isalpha() for char in text)
 
 
 def row_range(node):
@@ -263,7 +269,10 @@ def translate_comment(comment, translate, first_row, rows, *, initial, terminal)
     eligible = []
     for index, line in enumerate(raw):
         prefix, body, suffix = LINE_PARTS.fullmatch(line).groups()
-        text = body.decode("utf-8")
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            return comment
         if any(char.isalpha() for char in text) and "`" not in text and not DIRECTIVE.search(body):
             eligible.append((index, prefix, body, suffix, text))
 
@@ -293,10 +302,42 @@ def line_comment(node, source):
     return None
 
 
+def outside_code_fences(comments, source):
+    # A Markdown fence can span multiple Tree-sitter nodes in line comments.
+    fence = None
+    for node in comments:
+        raw = node.text
+        if fence is None and b"```" not in raw:
+            yield node
+            continue
+
+        opening = None if BLOCK_OPENING.match(raw) else LINE_OPENING.match(raw)
+        indent = line_prefix(source, node.start_byte)
+        standalone = opening is not None and not indent.strip(b" \t")
+        marker = (indent, opening[0]) if standalone else None
+        row = node.start_point.row
+        delimiter = CODE_FENCE.fullmatch(raw, opening.end()) if standalone else None
+
+        if fence is not None:
+            fence_marker, width, previous_row = fence
+            if marker == fence_marker and row == previous_row + 1:
+                if delimiter and len(delimiter[1]) >= width and not delimiter[2].strip():
+                    fence = None
+                else:
+                    fence = marker, width, row
+                continue
+            fence = None
+
+        if delimiter:
+            fence = marker, len(delimiter[1]), row
+        else:
+            yield node
+
+
 def comment_runs(comments, source):
     group = []
     previous = None
-    for node in comments:
+    for node in outside_code_fences(comments, source):
         line = line_comment(node, source)
         if group and (
             previous is None or line is None or line[:2] != previous[:2]
@@ -386,7 +427,7 @@ def reflow_comment(group, source, language, translate, policy):
     converting = block and line is not None and len(group) > 1
     if (
         not text_changed and not converting
-        and columns(indent) + max(map(columns, original.splitlines())) <= policy.wrap_column
+        and max(map(columns, (indent + original).splitlines())) <= policy.wrap_column
     ):
         return original
 
