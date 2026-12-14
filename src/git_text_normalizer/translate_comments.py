@@ -461,7 +461,7 @@ def source_signature(source, comments, literals):
 
 
 def rewrite_edits(
-    language, source, rows, policies, comments_transform, strings_transform
+    language, source, rows, policies, comments_transform, strings_transform, *, collect_only=False
 ):
     comment_policy, string_policy = policies
     parser = parser_for(language, fetch_missing=True)
@@ -484,7 +484,7 @@ def rewrite_edits(
     edits = []
 
     def record_edit(start, end, replacement):
-        if replacement != source[start:end]:
+        if not collect_only and replacement != source[start:end]:
             edits.append((start, end, replacement))
 
     if comments_transform is not None:
@@ -530,18 +530,86 @@ def rewrite_edits(
     return edits
 
 
-def transform_for(policy, translate, *, formatting):
+def translation_enabled(policy):
+    return policy.translate and bool(policy.languages.model_pairs())
+
+
+def transform_for(policy, translate):
     if not policy.active:
         return None
 
-    translate_enabled = policy.translate and bool(policy.languages.model_pairs())
+    translate_enabled = translation_enabled(policy)
 
     def transform(text, *, initial=True, terminal=True):
         if translate_enabled:
             text = translate(policy.languages, text)
-        return policy.format(text, initial=initial, terminal=terminal) if formatting else text
+        return policy.format(text, initial=initial, terminal=terminal)
 
     return transform
+
+
+def staged_rewrites(policies):
+    translating = any(map(translation_enabled, policies))
+    requests = {}
+    translations = {}
+    files = []
+
+    def collector_for(policy):
+        if not policy.active:
+            return None
+        translate_enabled = translation_enabled(policy)
+        has_style = policy.has_style
+
+        def collect(text, **_):
+            nonlocal file_has_style
+            file_has_style |= has_style
+            if translate_enabled:
+                request = (policy.languages, text)
+                file_requests.add(request)
+                requests.setdefault(request, None)
+            return text
+
+        return collect
+
+    collectors = [collector_for(policy) for policy in policies] if translating else []
+    transforms = [
+        transform_for(policy, lambda languages, text: translations[languages, text])
+        for policy in policies
+    ]
+    for path, language, staged, rows in staged_files():
+        file_requests = set()
+        file_has_style = False
+        try:
+            edits = rewrite_edits(
+                language, staged, rows, policies, *(collectors if translating else transforms),
+                collect_only=translating,
+            )
+        except SourceSyntaxError as error:
+            if language in {"cpp", "cmake"}:
+                raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
+            print(f"pre-commit: {os.fsdecode(path)!r} skipped ({error})", file=sys.stderr)
+            continue
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
+
+        if edits:
+            yield path, staged, edits
+        elif file_has_style or file_requests:
+            files.append((path, language, staged, rows, file_has_style, file_requests))
+
+    if not files:
+        return
+
+    translations = translate_batch(requests)
+    for path, language, staged, rows, has_style, candidates in files:
+        if not has_style and all(request[1] == translations[request] for request in candidates):
+            continue
+        try:
+            edits = rewrite_edits(language, staged, rows, policies, *transforms)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
+        if edits:
+            yield path, staged, edits
 
 
 def main():
@@ -552,51 +620,12 @@ def main():
     policies = read_config(root)
     if not any(policy.active for policy in policies):
         return
-    requests = {}
-    files = []
-
-    def collect(languages, text):
-        requests.setdefault((languages, text), None)
-        return text
-
-    collect_transforms = [transform_for(policy, collect, formatting=False) for policy in policies]
-    for path, language, staged, rows in staged_files():
-        try:
-            rewrite_edits(language, staged, rows, policies, *collect_transforms)
-        except SourceSyntaxError as error:
-            if language in {"cpp", "cmake"}:
-                raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
-            print(f"pre-commit: {os.fsdecode(path)!r} skipped ({error})", file=sys.stderr)
-            continue
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
-
-        files.append((path, language, staged, rows))
-
-    translations = translate_batch(requests)
-    if (
-        all(language_text[1] == result for language_text, result in translations.items())
-        and not any(policy.has_style for policy in policies)
-    ):
-        return
-
-    transforms = [
-        transform_for(policy, lambda languages, text: translations[languages, text], formatting=True)
-        for policy in policies
-    ]
 
     patches = []
     paths = []
-    for path, language, staged, rows in files:
-        try:
-            edits = rewrite_edits(language, staged, rows, policies, *transforms)
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f"{os.fsdecode(path)!r}: {error}") from error
-
-        if edits:
-            patches.append(make_patch(path, staged, edits))
-            paths.append(os.fsdecode(path))
-
+    for path, staged, edits in staged_rewrites(policies):
+        patches.append(make_patch(path, staged, edits))
+        paths.append(os.fsdecode(path))
     if not patches:
         return
 
